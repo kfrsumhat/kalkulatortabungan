@@ -54,14 +54,21 @@ export function computeProduct(c: Product, pajak: number, n: number, d: number):
     if (!T.length || n < T[0][0]) return fail("Nominal minimal " + rp(T.length ? T[0][0] : 0) + " untuk mendapat hadiah Double Untung.");
     let rt = T[0][1];
     T.forEach((t) => { if (n >= t[0]) rt = t[1]; });
-    const h = hit(n, rt, d, pajak), b = hit(n, c.tab, d, pajak);
+    // Cashback Double Untung tetap memakai rumus tier yang sudah berlaku.
+    const h = hit(n, rt, d, pajak);
+    // Bunga tabungan dihitung terpisah dengan suku bunga konfigurasi (0,85% p.a.)
+    // secara harian; pajak dikenakan atas bunga tabungan tersebut.
+    const b = hit(n, c.tab, d, pajak);
     return {
       net: h.net + b.net, gross: h.g + b.g, tax: h.t + b.t, tot: "Total perolehan bersih",
       lines: [
         ["Suku bunga hadiah (tier saldo)", pct(rt) + " p.a."],
+        ["Estimasi cashback kotor", rp(h.g)],
+        [tx + " cashback", "− " + rp(h.t), true],
         ["Suku bunga tabungan", pct(c.tab) + " p.a."],
-        ["Bunga kotor (hadiah + tabungan)", rp(h.g + b.g)],
-        [tx, "− " + rp(h.t + b.t), true],
+        ["Bunga tabungan kotor", rp(b.g)],
+        [tx + " bunga tabungan", "− " + rp(b.t), true],
+        ["Pembayaran bunga tabungan", "Setiap akhir bulan"],
       ],
     };
   }
