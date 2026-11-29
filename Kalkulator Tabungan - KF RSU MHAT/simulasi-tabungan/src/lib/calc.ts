@@ -63,12 +63,9 @@ export function computeProduct(c: Product, pajak: number, n: number, d: number):
       net: h.net + b.net, gross: h.g + b.g, tax: h.t + b.t, tot: "Total perolehan bersih",
       lines: [
         ["Suku bunga hadiah (tier saldo)", pct(rt) + " p.a."],
-        ["Estimasi cashback kotor", rp(h.g)],
-        [tx + " cashback", "− " + rp(h.t), true],
+        ["Estimasi Cashback Bersih", rp(h.net)],
         ["Suku bunga tabungan", pct(c.tab) + " p.a."],
-        ["Bunga tabungan kotor", rp(b.g)],
-        [tx + " bunga tabungan", "− " + rp(b.t), true],
-        ["Pembayaran bunga tabungan", "Setiap akhir bulan"],
+        ["Estimasi Bunga Tabungan Bersih", rp(b.net)],
       ],
     };
   }
