@@ -1,0 +1,178 @@
+diff --git a/Kalkulator Tabungan - KF RSU MHAT/simulasi-tabungan/src/components/Results.tsx b/Kalkulator Tabungan - KF RSU MHAT/simulasi-tabungan/src/components/Results.tsx
+index 161dab2..70db5de 100644
+--- a/Kalkulator Tabungan - KF RSU MHAT/simulasi-tabungan/src/components/Results.tsx	
++++ b/Kalkulator Tabungan - KF RSU MHAT/simulasi-tabungan/src/components/Results.tsx	
+@@ -1,7 +1,7 @@
+ import type React from "react";
+ import type { Config, Product } from "../types/config.ts";
+ import type { Line, Sim } from "../lib/calc.ts";
+-import { rp } from "../lib/format.ts";
++import { fd, rp } from "../lib/format.ts";
+ import { Card } from "./Card.tsx";
+ import { CompareTable } from "./CompareTable.tsx";
+ import { CountUp } from "./CountUp.tsx";
+@@ -63,6 +63,21 @@ export function Results({ cfg, c, sim, nom, ten, split, onPickRow, links, pulse
+               </dl>
+             </div>
+ 
++            {du && r.schedule && r.schedule.length > 0 && (
++              <div className="rounded-2xl border border-bd p-4">
++                <h3 className="mb-1 text-sm font-bold">Bunga tabungan per akhir bulan</h3>
++                <p className="mb-2 text-xs text-mut">Bunga tabungan dikreditkan setiap akhir bulan (setelah pajak).</p>
++                <dl>
++                  {r.schedule.map((t, i) => (
++                    <div key={i} className="flex items-center justify-between gap-3 border-b border-dashed border-bd py-2 last:border-0">
++                      <dt className="text-mut">{t.date ? fd(t.date) : "Periode"} · {t.days} hari</dt>
++                      <dd className="text-right font-bold">{rp(t.net)}</dd>
++                    </div>
++                  ))}
++                </dl>
++              </div>
++            )}
++
+             <div className="rounded-2xl border border-bd p-4">
+               <h3 className="mb-2 text-sm font-bold">Bandingkan {du ? "tanggal jatuh tempo" : "jangka waktu"}</h3>
+               <CompareTable rows={sim.rows} du={du} perLabel={sim.perLabel} onPick={onPickRow} />
+diff --git a/Kalkulator Tabungan - KF RSU MHAT/simulasi-tabungan/src/lib/calc.ts b/Kalkulator Tabungan - KF RSU MHAT/simulasi-tabungan/src/lib/calc.ts
+index 4401a0e..369606d 100644
+--- a/Kalkulator Tabungan - KF RSU MHAT/simulasi-tabungan/src/lib/calc.ts	
++++ b/Kalkulator Tabungan - KF RSU MHAT/simulasi-tabungan/src/lib/calc.ts	
+@@ -8,8 +8,10 @@ const U = (x: string) => Date.UTC(+x.slice(0, 4), +x.slice(5, 7) - 1, +x.slice(8
+ export const diff = (a: string, b: string) => Math.round((U(b) - U(a)) / 864e5);
+ export const addD = (x: string, n: number) => new Date(U(x) + n * 864e5).toISOString().slice(0, 10);
+ 
+-export const promoLeft = (c: Product, now: Date) =>
+-  Math.ceil((new Date(c.end + "T23:59:59").getTime() - now.getTime()) / 864e5);
++export const promoLeft = (c: Product, now: Date) => {
++  const ms = new Date(c.end + "T23:59:59").getTime() - now.getTime();
++  return ms < 0 ? -1 : Math.ceil(ms / 864e5); // < 0 = promo sudah berakhir (hindari -0)
++};
+ export const minEnd = (c: Product, dS: string) => addD(dS, c.minDays || 30);
+ export const feasible = (c: Product, dS: string) => minEnd(c, dS) <= c.end;
+ 
+@@ -36,6 +38,34 @@ export const hit = (n: number, rate: number, d: number, pajak: number) => {
+   return { g, t, net: g - t };
+ };
+ 
++/** Satu kali kredit bunga tabungan Double Untung (akhir bulan). */
++export interface TabRow { date: string; days: number; gross: number; tax: number; net: number }
++
++/**
++ * Jadwal bunga tabungan Double Untung: bunga dihitung per bulan kalender
++ * (nominal x bunga tabungan x hari bulan tsb / 365 - pajak) dan dikreditkan
++ * pada akhir bulan. Sisa hari di bulan terakhir (jatuh tempo sebelum akhir bulan)
++ * dikreditkan pada tanggal jatuh tempo. Jumlah hari seluruh baris = diff(start, end).
++ * Tanpa start, seluruh hari dihitung sebagai satu baris.
++ */
++export function tabunganSchedule(n: number, rate: number, pajak: number, d: number, start?: string): TabRow[] {
++  const row = (date: string, days: number): TabRow => {
++    const h = hit(n, rate, days, pajak);
++    return { date, days, gross: h.g, tax: h.t, net: h.net };
++  };
++  if (!start) return [row("", d)];
++  const rows: TabRow[] = [];
++  const end = addD(start, d);
++  let cur = start;
++  while (cur < end) {
++    const nextMonth = iso(new Date(+cur.slice(0, 4), +cur.slice(5, 7), 1)); // tgl 1 bulan berikutnya
++    const stop = nextMonth < end ? nextMonth : end;
++    rows.push(row(nextMonth <= end ? addD(nextMonth, -1) : end, diff(cur, stop)));
++    cur = stop;
++  }
++  return rows;
++}
++
+ export type Line = [label: string, value: string, negative?: boolean];
+ export interface CalcResult {
+   err?: string;
+@@ -44,24 +74,32 @@ export interface CalcResult {
+   tax: number;
+   tot: string;
+   lines: Line[];
++  schedule?: TabRow[]; // Double Untung: bunga tabungan per akhir bulan
+ }
+ const fail = (err: string): CalcResult => ({ err, net: 0, gross: 0, tax: 0, tot: "", lines: [] });
+ 
+-export function computeProduct(c: Product, pajak: number, n: number, d: number): CalcResult {
++export function computeProduct(c: Product, pajak: number, n: number, d: number, start?: string): CalcResult {
+   const tx = "Pajak " + pajak + "%";
+   if (c.type === "du") {
+     const T = c.tiers.slice().sort((x, y) => x[0] - y[0]);
+     if (!T.length || n < T[0][0]) return fail("Nominal minimal " + rp(T.length ? T[0][0] : 0) + " untuk mendapat hadiah Double Untung.");
+     let rt = T[0][1];
+     T.forEach((t) => { if (n >= t[0]) rt = t[1]; });
+-    const h = hit(n, rt, d, pajak), b = hit(n, c.tab, d, pajak);
++    // Cashback: rumus tetap (nominal x bunga tier x hari / 365 - pajak)
++    const h = hit(n, rt, d, pajak);
++    // Bunga tabungan: nominal x bunga tabungan x hari / 365 - pajak, dikreditkan tiap akhir bulan
++    const schedule = tabunganSchedule(n, c.tab, pajak, d, start);
++    const bg = schedule.reduce((a, r) => a + r.gross, 0), bt = schedule.reduce((a, r) => a + r.tax, 0), bn = schedule.reduce((a, r) => a + r.net, 0);
+     return {
+-      net: h.net + b.net, gross: h.g + b.g, tax: h.t + b.t, tot: "Total perolehan bersih",
++      // Total perolehan = Cashback + Bunga Tabungan
++      net: h.net + bn, gross: h.g + bg, tax: h.t + bt, tot: "Total perolehan bersih", schedule,
+       lines: [
+-        ["Suku bunga hadiah (tier saldo)", pct(rt) + " p.a."],
++        ["Suku bunga cashback (tier saldo)", pct(rt) + " p.a."],
+         ["Suku bunga tabungan", pct(c.tab) + " p.a."],
+-        ["Bunga kotor (hadiah + tabungan)", rp(h.g + b.g)],
+-        [tx, "− " + rp(h.t + b.t), true],
++        ["Estimasi cashback (setelah pajak)", rp(h.net)],
++        ["Estimasi bunga tabungan (setelah pajak)", rp(bn)],
++        ["Bunga kotor (cashback + tabungan)", rp(h.g + bg)],
++        [tx, "− " + rp(h.t + bt), true],
+       ],
+     };
+   }
+@@ -106,7 +144,7 @@ export function simulate(cfg: Config, c: Product, i: SimInput, now: Date): Sim {
+   if (du && left >= 0) base.banner = { title: fillT(c.promoTitle), body: fillT(c.promoBody) };
+   if (du && left < 0) return { ...base, status: "ended", message: `Promo ${c.nm} telah berakhir pada ${fd(c.end)}.` };
+   if (du && !feasible(c, i.dS)) return { ...base, status: "short", message: `Sisa masa promo kurang dari ${c.minDays || 30} hari` };
+-  const r = computeProduct(c, cfg.pajak, i.nom, d);
++  const r = computeProduct(c, cfg.pajak, i.nom, d, du ? i.dS : undefined);
+   if (r.err) return { ...base, status: "tier", message: r.err };
+ 
+   let rows: Row[];
+@@ -114,7 +152,7 @@ export function simulate(cfg: Config, c: Product, i: SimInput, now: Date): Sim {
+     const mxd = diff(i.dS, c.end);
+     const dp = [...new Set([30, 60, 90, 120, 180, mxd].filter((n) => n >= (c.minDays || 30) && n <= mxd))].sort((a, b) => a - b);
+     rows = dp.map((n) => {
+-      const e = addD(i.dS, n), x = computeProduct(c, cfg.pajak, i.nom, n).net;
++      const e = addD(i.dS, n), x = computeProduct(c, cfg.pajak, i.nom, n, i.dS).net;
+       return { key: e, label: fd(e), sub: n + " hari", net: x, per: x / n, selected: e === i.dE };
+     });
+   } else {
+diff --git a/Kalkulator Tabungan - KF RSU MHAT/simulasi-tabungan/src/test/calc.test.ts b/Kalkulator Tabungan - KF RSU MHAT/simulasi-tabungan/src/test/calc.test.ts
+index 6e2349f..5aede0b 100644
+--- a/Kalkulator Tabungan - KF RSU MHAT/simulasi-tabungan/src/test/calc.test.ts	
++++ b/Kalkulator Tabungan - KF RSU MHAT/simulasi-tabungan/src/test/calc.test.ts	
+@@ -1,5 +1,5 @@
+ import { describe, expect, it } from "vitest";
+-import { computeProduct, daysOf, simulate, fixDates } from "../lib/calc.ts";
++import { computeProduct, daysOf, simulate, fixDates, tabunganSchedule, hit } from "../lib/calc.ts";
+ import cfg from "../../public/config.json";
+ import type { Config } from "../types/config.ts";
+ 
+@@ -33,6 +33,22 @@ describe("Double Untung", () => {
+     const r = computeProduct(P("du"), 20, 500e6, 90);
+     expect(r.net).toBeCloseTo(((500e6 * 0.0535 * 90) / 365) * 0.8, 6);
+   });
++  it("bunga tabungan dikreditkan tiap akhir bulan: 26 Nov 2026 - 31 Jan 2027 (66 hari)", () => {
++    const sc = tabunganSchedule(500e6, 0.85, 20, 66, "2026-11-26");
++    expect(sc.map((r) => [r.date, r.days])).toEqual([["2026-11-30", 5], ["2026-12-31", 31], ["2027-01-31", 30]]);
++    const tot = sc.reduce((a, r) => a + r.net, 0);
++    expect(tot).toBeCloseTo(((500e6 * 0.0085 * 66) / 365) * 0.8, 6);
++  });
++  it("jatuh tempo sebelum akhir bulan: sisa hari dikreditkan di tanggal jatuh tempo", () => {
++    const sc = tabunganSchedule(100e6, 0.85, 20, 20, "2026-12-10");
++    expect(sc.map((r) => [r.date, r.days])).toEqual([["2026-12-30", 20]]);
++  });
++  it("total perolehan = cashback + bunga tabungan (cashback tidak berubah)", () => {
++    const r = computeProduct(P("du"), 20, 500e6, 66, "2026-11-26");
++    const cb = hit(500e6, 4.5, 66, 20).net, tab = ((500e6 * 0.0085 * 66) / 365) * 0.8;
++    expect(r.net).toBeCloseTo(cb + tab, 6);
++    expect(r.schedule!.length).toBe(3);
++  });
+   it("promo berakhir & sisa < minimal hari", () => {
+     expect(simulate(C, P("du"), { nom: 1e8, ten: 12, dS: "2027-02-01", dE: "2027-02-01" }, new Date("2027-02-01T09:00:00")).status).toBe("ended");
+     expect(simulate(C, P("du"), { nom: 1e8, ten: 12, dS: "2027-01-20", dE: "2027-01-31" }, new Date("2027-01-20T09:00:00")).status).toBe("short");
